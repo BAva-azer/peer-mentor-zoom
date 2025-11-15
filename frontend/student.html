@@ -1,0 +1,121 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Student Landing</title>
+  <style>body{font-family:Arial;max-width:800px;margin:20px}</style>
+</head>
+<body>
+  <h1>Student Landing</h1>
+
+  <h2>Join a Meeting</h2>
+  <label>Meeting Number (from mentor): <input id="meetingNumber" placeholder="e.g. 123456789" /></label>
+  <label style="margin-left:10px">Your name: <input id="yourName" placeholder="Student" /></label>
+  <br/><br/>
+  <button id="joinSocketBtn">Join Socket Room</button>
+  <button id="openMeetingBtn">Open Zoom (join in app/browser)</button>
+  <button id="openInPage">Open Meeting Page (embed)</button>
+
+  <p id="status" style="color:green;"></p>
+  <p id="error" style="color:red;"></p>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="client.js"></script>
+  <script>
+    const meetingNumberInput = document.getElementById('meetingNumber');
+    const nameInput = document.getElementById('yourName');
+    const joinSocketBtn = document.getElementById('joinSocketBtn');
+    const openMeetingBtn = document.getElementById('openMeetingBtn');
+    const openInPage = document.getElementById('openInPage');
+    const statusSpan = document.getElementById('status');
+    const errorSpan = document.getElementById('error');
+
+    let meetingNumber = null;
+    let meetingPwd = '';
+    let myName = 'Student';
+
+    // Show when socket connects
+    socket.on('connect', () => {
+      console.log('✅ Socket.io connected to server');
+      statusSpan.innerText = '✅ Connected to server. Enter meeting ID and click "Join Socket Room".';
+      statusSpan.style.color = 'blue';
+    });
+
+    socket.on('disconnect', () => {
+      console.log('❌ Socket.io disconnected');
+      statusSpan.innerText = '❌ Disconnected from server';
+      statusSpan.style.color = 'red';
+    });
+
+    function parseMeetingInput(value) {
+      // Accept either plain meeting ID or a full join URL (which may include pwd)
+      try {
+        if (value.startsWith('http')) {
+          const u = new URL(value);
+          const parts = u.pathname.split('/').filter(Boolean);
+          const id = parts[parts.length - 1];
+          const pwd = u.searchParams.get('pwd') || '';
+          return { id, pwd };
+        }
+      } catch (e) {
+        // not a valid URL, fall through
+      }
+      return { id: value, pwd: '' };
+    }
+
+    joinSocketBtn.onclick = () => {
+      const raw = meetingNumberInput.value.trim();
+      myName = nameInput.value.trim() || 'Student';
+      if (!raw) return alert('Enter meeting number or join link');
+      const parsed = parseMeetingInput(raw);
+      meetingNumber = parsed.id;
+      meetingPwd = parsed.pwd || '';
+      console.log('Student joining socket room:', meetingNumber, 'as', myName);
+      joinSocketRoom(meetingNumber, 'student', myName);
+      statusSpan.innerText = '✓ Joined socket for ' + meetingNumber + ' (you can now request leave from the meeting)';
+      statusSpan.style.color = 'green';
+    };
+
+    openMeetingBtn.onclick = () => {
+      const raw = meetingNumberInput.value.trim();
+      if (!raw) return alert('Enter meeting ID or join link');
+      const parsed = parseMeetingInput(raw);
+      // If join URL was provided, open it directly (includes pwd)
+      if (raw.startsWith('http')) {
+        window.open(raw, '_blank');
+        return;
+      }
+      // Otherwise, build URL and include pwd if available
+      let zoomJoinUrl = `https://zoom.us/j/${parsed.id}`;
+      if (parsed.pwd) zoomJoinUrl += `?pwd=${encodeURIComponent(parsed.pwd)}`;
+      window.open(zoomJoinUrl, '_blank');
+    };
+
+    openInPage.onclick = () => {
+      const raw = meetingNumberInput.value.trim();
+      if (!raw) return alert('Enter meeting ID or join link');
+      
+      const parsed = parseMeetingInput(raw);
+      
+      // Check if socket room was joined for this meeting
+      if (!meetingNumber) {
+        errorSpan.innerText = '❌ ERROR: You must click "Join Socket Room" FIRST!';
+        errorSpan.style.color = 'red';
+        return alert('⚠️ Click "Join Socket Room" first to enable leave requests in the meeting!');
+      }
+      
+      const pwdParam = parsed.pwd ? `&pwd=${encodeURIComponent(parsed.pwd)}` : '';
+      console.log('Opening meeting embed with ID:', parsed.id, 'and name:', myName);
+      window.location.href = `meeting.html?meetingNumber=${parsed.id}&role=0&name=${encodeURIComponent(myName)}${pwdParam}`;
+    };
+
+    // show status for leave approval/denial
+    onLeaveApproved((d) => {
+      alert('Mentor approved your leave. You will be redirected.');
+    });
+    onLeaveDenied((d) => {
+      alert('Mentor denied your leave.');
+    });
+  </script>
+</body>
+</html>

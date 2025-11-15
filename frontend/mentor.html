@@ -1,0 +1,193 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Mentor Control Panel</title>
+  <style>
+    body { font-family: Arial; max-width: 800px; margin: 20px; }
+    #requests { margin-top: 12px; }
+    .req { border: 1px solid #ddd; padding: 8px; margin:6px 0; display:flex; justify-content:space-between; align-items:center; }
+    button { padding:6px 10px; }
+  </style>
+</head>
+<body>
+  <h1>Mentor Control Panel</h1>
+
+  <h2>Create or Join Meeting</h2>
+  <label>Meeting Topic: <input id="meetingTopic" placeholder="e.g. Math Tutoring" /></label>
+  <label style="margin-left:10px">Duration (min): <input id="duration" type="number" placeholder="30" value="30" /></label>
+  <br/><br/>
+  <button id="createMeetingBtn">Create Zoom Meeting</button>
+  <button id="useMeetingBtn" style="margin-left:10px">Join Existing Meeting</button>
+
+  <div id="meetingInfo" style="margin-top:20px; padding:10px; border:1px solid #ccc; display:none;">
+    <p><strong>Meeting Created!</strong></p>
+    <p>Meeting ID: <span id="meetingId"></span></p>
+    <p><strong>Share this ID with students:</strong> <span id="shareId" style="font-weight:bold; color:blue;"></span></p>
+    <p>Passcode: <span id="meetingPassword" style="font-weight:bold; color:darkred;"></span></p>
+    <p><a id="joinLink" href="#" target="_blank">Join in Zoom App</a></p>
+    <button id="copyLinkBtn">Copy Meeting ID</button>
+    <button id="copyJoinLinkBtn" style="margin-left:8px">Copy Join Link</button>
+  </div>
+
+  <div id="manualMeetingDiv" style="margin-top:20px; padding:10px; border:1px solid #ccc; display:none;">
+    <label>Meeting Number: <input id="meetingNumber" placeholder="e.g. 123456789" /></label>
+    <br/><br/>
+    <button id="joinBtn">Join Room (socket)</button>
+  </div>
+
+  <h3>Pending Leave Requests</h3>
+  <div id="requests">No pending requests</div>
+
+  <p id="status" style="color:green;"></p>
+  <p id="error" style="color:red;"></p>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="client.js"></script>
+  <script>
+    const meetingTopicInput = document.getElementById('meetingTopic');
+    const durationInput = document.getElementById('duration');
+    const createMeetingBtn = document.getElementById('createMeetingBtn');
+    const useMeetingBtn = document.getElementById('useMeetingBtn');
+    const meetingInfo = document.getElementById('meetingInfo');
+    const manualMeetingDiv = document.getElementById('manualMeetingDiv');
+    const meetingIdSpan = document.getElementById('meetingId');
+    const shareIdSpan = document.getElementById('shareId');
+    const joinLink = document.getElementById('joinLink');
+    const copyLinkBtn = document.getElementById('copyLinkBtn');
+    const meetingNumberInput = document.getElementById('meetingNumber');
+    const joinBtn = document.getElementById('joinBtn');
+    const requestsDiv = document.getElementById('requests');
+    const statusSpan = document.getElementById('status');
+    const errorSpan = document.getElementById('error');
+    let currentMeetingId = null;
+    let meetingNumber = null;
+
+    createMeetingBtn.onclick = async () => {
+      const topic = meetingTopicInput.value.trim();
+      const duration = parseInt(durationInput.value) || 30;
+      if (!topic) return alert('Enter meeting topic');
+
+      try {
+        statusSpan.innerText = 'Creating meeting...';
+        errorSpan.innerText = '';
+        const resp = await fetch('/api/zoom/create', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ topic, duration })
+        });
+        const data = await resp.json();
+        if (data.error) {
+          errorSpan.innerText = 'Error: ' + data.error;
+          return;
+        }
+        currentMeetingId = data.meetingId;
+        meetingNumber = data.meetingId;
+        meetingNumberInput.value = data.meetingId;
+        meetingIdSpan.innerText = data.meetingId;
+        shareIdSpan.innerText = data.meetingId;
+        joinLink.href = data.join_url;
+        const meetingPasswordSpan = document.getElementById('meetingPassword');
+        if (meetingPasswordSpan) meetingPasswordSpan.innerText = data.password || '';
+        meetingInfo.style.display = 'block';
+        manualMeetingDiv.style.display = 'none';
+        statusSpan.innerText = 'Meeting created! Share the ID with students.';
+        
+        // Auto-join the socket room
+        joinSocketRoom(data.meetingId, 'mentor', 'Mentor');
+      } catch (err) {
+        errorSpan.innerText = 'Failed to create meeting: ' + err.message;
+      }
+    };
+
+    useMeetingBtn.onclick = () => {
+      meetingInfo.style.display = 'none';
+      manualMeetingDiv.style.display = 'block';
+      statusSpan.innerText = '';
+      errorSpan.innerText = '';
+    };
+
+    copyLinkBtn.onclick = () => {
+      navigator.clipboard.writeText(shareIdSpan.innerText).then(() => {
+        alert('Meeting ID copied!');
+      });
+    };
+
+    // Copy the join URL (includes passcode when available)
+    const copyJoinLinkBtn = document.getElementById('copyJoinLinkBtn');
+    copyJoinLinkBtn.onclick = () => {
+      const href = joinLink.href || '';
+      if (!href) return alert('No join link available');
+      navigator.clipboard.writeText(href).then(() => alert('Join link copied'));
+    };
+
+    // Also allow copying password
+    const copyPassBtn = document.createElement('button');
+    copyPassBtn.textContent = 'Copy Passcode';
+    copyPassBtn.style.marginLeft = '8px';
+    copyPassBtn.onclick = () => {
+      const p = document.getElementById('meetingPassword').innerText || '';
+      if (!p) return alert('No passcode to copy');
+      navigator.clipboard.writeText(p).then(() => alert('Passcode copied'));
+    };
+    meetingInfo.appendChild(copyPassBtn);
+
+    joinBtn.onclick = () => {
+      meetingNumber = meetingNumberInput.value.trim();
+      if (!meetingNumber) return alert('Enter meeting number');
+      joinSocketRoom(meetingNumber, 'mentor', 'Mentor');
+      alert('Connected as mentor socket. You will see leave requests here.');
+    };
+
+    function renderRequests(list) {
+      console.log('Rendering requests:', list, 'for meeting:', meetingNumber);
+      if (!list || list.length === 0) {
+        requestsDiv.innerHTML = 'No pending requests';
+        return;
+      }
+      requestsDiv.innerHTML = '';
+      list.forEach(r => {
+        const div = document.createElement('div');
+        div.className = 'req';
+        div.innerHTML = `<div><strong>${r.name}</strong> ${r.source ? `<small style="margin-left:8px; color:#666">(${r.source === 'zoom' ? 'via Zoom app' : 'via web'})</small>` : ''}<br/>requested at ${new Date(r.time).toLocaleTimeString()}</div>`;
+        const controls = document.createElement('div');
+        const approveBtn = document.createElement('button');
+        approveBtn.textContent = 'Approve';
+        approveBtn.onclick = () => {
+          console.log('Approving leave for', r.name, 'in meeting', meetingNumber);
+          approveLeave(meetingNumber, r.socketId);
+        };
+        const denyBtn = document.createElement('button');
+        denyBtn.textContent = 'Deny';
+        denyBtn.style.marginLeft = '6px';
+        denyBtn.onclick = () => {
+          console.log('Denying leave for', r.name, 'in meeting', meetingNumber);
+          socket.emit('denyLeave', { meetingNumber, socketId: r.socketId });
+        };
+        controls.appendChild(approveBtn);
+        // If the request originated from Zoom (app) and there's no mapped socket, disallow approving
+        if (!r.socketId) {
+          approveBtn.disabled = true;
+          approveBtn.title = 'Cannot notify user via web socket; they left via Zoom app';
+        }
+        controls.appendChild(denyBtn);
+        div.appendChild(controls);
+        requestsDiv.appendChild(div);
+      });
+    }
+
+    onLeaveRequested((req) => {
+      // When a new leave request comes in, render it immediately
+      if (req && req.name) {
+        console.log('New leave request from:', req.name);
+        // The pendingRequests event will be emitted right after, so we'll update there
+      }
+    });
+
+    onPendingRequests((list) => {
+      console.log('Pending requests received:', list);
+      renderRequests(list);
+    });
+  </script>
+</body>
+</html>

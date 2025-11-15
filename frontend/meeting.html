@@ -1,0 +1,151 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Meeting</title>
+  <style>
+    body{font-family:Arial;max-width:1000px;margin:8px}
+    #controls{margin-bottom:8px}
+    #leaveBtn{padding:8px 12px}
+    /* attempt to hide Zoom default leave button (may differ by SDK version) */
+    .footer__leave-btn, button[aria-label="Leave meeting"], button[title="Leave Meeting"] { display:none !important; }
+  </style>
+
+  <!-- Zoom Web SDK CSS if needed (older versions) -->
+</head>
+<body>
+  <h1>Meeting Page</h1>
+  <div id="controls">
+    <span id="info">Connecting...</span>
+    <button id="leaveBtn">Request Leave (mentor must approve)</button>
+  </div>
+  <!-- Zoom SDK requires certain DOM roots -->
+  <div id="zmmtg-root"></div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="client.js"></script>
+
+  <!-- Zoom Web SDK core vendor scripts (example v2.x) - use Zoom docs for latest -->
+  <script src="https://source.zoom.us/2.11.0/lib/vendor/react.min.js"></script>
+  <script src="https://source.zoom.us/2.11.0/lib/vendor/react-dom.min.js"></script>
+  <script src="https://source.zoom.us/2.11.0/lib/vendor/redux.min.js"></script>
+  <script src="https://source.zoom.us/2.11.0/lib/vendor/redux-thunk.min.js"></script>
+  <script src="https://source.zoom.us/2.11.0/zoom-meeting-2.11.0.min.js"></script>
+
+  <script>
+    // parse params
+    const params = new URLSearchParams(window.location.search);
+    const meetingNumber = params.get('meetingNumber');
+    const role = Number(params.get('role') || 0); // host=1 participant=0
+    const userName = params.get('name') || (role === 1 ? 'Host' : 'Student');
+
+    if (!meetingNumber) {
+      alert('meetingNumber required in URL');
+      throw new Error('meetingNumber required');
+    }
+
+    // socket join
+    joinSocketRoom(meetingNumber, role === 1 ? 'mentor' : 'student', userName);
+    console.log('Meeting page: joined socket room for meeting', meetingNumber, 'as', userName);
+
+    // support passcode passed via URL (student may be redirected with pwd)
+    const meetingPwd = params.get('pwd') || '';
+
+    // update info
+    const infoSpan = document.getElementById('info');
+    const leaveBtn = document.getElementById('leaveBtn');
+
+    let leaveRequested = false;
+
+    onPendingRequests((list) => {
+      // if student, we don't need full list; mentors see it in mentor.html
+    });
+
+    onLeaveApproved((d) => {
+      // zoom leave or redirect
+      alert('Leave approved by mentor. Leaving meeting now.');
+      try { ZoomMtg.leaveMeeting({}); } catch (e) { /* ignore if not in SDK session */ }
+      window.location.href = '/';
+    });
+
+    onLeaveDenied((d) => {
+      alert('Mentor denied leave request.');
+      leaveRequested = false;
+      infoSpan.innerText = 'Leave denied by mentor';
+    });
+
+    leaveBtn.onclick = () => {
+      if (leaveRequested) {
+        alert('Already requested; waiting for mentor response.');
+        return;
+      }
+      leaveRequested = true;
+      console.log('Student requesting leave from meeting', meetingNumber, 'as', userName);
+      socket.emit('requestLeave', { meetingNumber, name: userName });
+      infoSpan.innerText = 'Leave requested. Waiting for mentor approval...';
+    };
+
+    // --- Zoom join using signature from backend ---
+    async function getSignature(meetingNumber, role) {
+      const resp = await fetch('/signature', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ meetingNumber, role })
+      });
+      return resp.json();
+    }
+
+    (async function initAndJoin() {
+      // Wait for Zoom SDK to be ready
+      if (typeof ZoomMtg === 'undefined') {
+        alert('Zoom SDK not loaded. Please check your connection.');
+        infoSpan.innerText = 'SDK failed to load';
+        return;
+      }
+
+      const sigResp = await getSignature(meetingNumber, role);
+      if (sigResp.error) {
+        alert('Signature error: ' + sigResp.error);
+        infoSpan.innerText = 'Signature error';
+        return;
+      }
+      const { signature, apiKey, meetingNumber: mNum } = sigResp;
+
+      try {
+        // Prepare the Zoom SDK
+        ZoomMtg.preLoadWasm();
+        ZoomMtg.prepareJssdk();
+
+        // Initialize the SDK
+        await new Promise((resolve, reject) => {
+          ZoomMtg.init({
+            leaveUrl: window.location.href,
+            isSupportAV: true,
+            success: resolve,
+            error: reject
+          });
+        });
+
+        // Join the meeting
+        await new Promise((resolve, reject) => {
+          ZoomMtg.join({
+              signature: signature,
+              meetingNumber: mNum,
+              userName: userName,
+              apiKey: apiKey,
+              passWord: meetingPwd || '',
+              success: resolve,
+              error: reject
+            });
+        });
+
+        console.log('Joined meeting successfully');
+        infoSpan.innerText = 'In meeting as ' + userName;
+      } catch (err) {
+        console.error('Zoom error:', err);
+        infoSpan.innerText = 'Error: ' + (err.message || 'Failed to join meeting');
+      }
+    })();
+  </script>
+</body>
+</html>
